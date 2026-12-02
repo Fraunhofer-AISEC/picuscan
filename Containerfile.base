@@ -49,8 +49,6 @@ RUN git clone --depth 1 https://github.com/Fraunhofer-AISEC/cpg.git /cpg \
     && git fetch origin $CPG_VERSION \
     && git checkout $CPG_VERSION \
     && ./gradlew --no-daemon installDist \
-        -x pnpmInstall \
-        -x pnpmBuild \
     && ./gradlew --stop \
     && rm -rf /root/.kotlin /tmp/hsperfdata_root
 
