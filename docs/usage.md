@@ -43,6 +43,12 @@ The generated SARIF file can be inspected with [SARIF Viewer](https://marketplac
 
 See `picuscan analyze --help` for more details.
 
+### Base-relative locations
+
+With `-b/--base`, picuscan emits every result location as a path relative to the given base directory, tagged with `"uriBaseId": "BASE_DIR"`. Each run declares this base in its `originalUriBaseIds`, so consumers can resolve the URIs regardless of where the scan was started. Locations of files outside the base directory are emitted as plain absolute paths without a `uriBaseId`.
+
+Relative paths reported by the analysis tools are resolved against the working directory of the `picuscan` process (all tools are started without a separate working directory). The base directory is recorded as given, anchored at the working directory; symbolic links are not resolved.
+
 ## Generating a compilation database
 
 You can generate a [compilation database][compdb] with the `gen` subcommand. The following command invocation will locate all C/C++ source files in the current directory and populate the compilation database.

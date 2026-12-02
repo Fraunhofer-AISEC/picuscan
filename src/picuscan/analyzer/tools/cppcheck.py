@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import typing as t
 from os.path import abspath
+from pathlib import Path
 
 import attrs
 from tqdm import tqdm
@@ -13,7 +14,7 @@ from tqdm import tqdm
 from picuscan import logging, sarif
 from picuscan.analyzer.options import Options
 from picuscan.analyzer.tool import Tool as AnalysisTool
-from picuscan.analyzer.transforms import Transform, inject_cwe_taxonomy, update_results
+from picuscan.analyzer.transforms import Transform, declare_uri_base_ids, inject_cwe_taxonomy, update_results
 from picuscan.common.tqdm_support import fixed_width_desc
 from picuscan.misc.cppcheck import check_config, execute, parse
 from picuscan.misc.cppcheck.output import Location, Output
@@ -136,7 +137,10 @@ class Cppcheck(AnalysisTool):
             "--library=boost,openssl,posix",
         ]
         if self.opts.base:
-            args.append(f"--relative-paths={self.opts.base.resolve()}")
+            # The normalization must match the declared BASE_DIR (no symlink
+            # resolution, anchored at the working directory) so that
+            # consumers can resolve the relative URIs picuscan emits.
+            args.append(f"--relative-paths={abspath(self.opts.base)}")  # noqa: PTH100
         if not self.opts.warnings:
             args.append("--enable=warning")
         else:
@@ -146,11 +150,16 @@ class Cppcheck(AnalysisTool):
         return [*args, *self.opts.cppcheck_args]
 
     def __location(self, loc: Location) -> SarifLocation:
+        file = loc["@file"]
+        # A uriBaseId is only valid on a relative URI (SARIF 2.1.0, §3.4.4).
+        # Cppcheck reports files outside the --relative-paths base (e.g.
+        # system headers) as absolute paths.
+        base = "BASE_DIR" if self.opts.base and not Path(file).is_absolute() else None
         return sarif.location(
-            abspath(loc["@file"]) if not self.opts.base else loc["@file"],  # noqa: PTH100
+            abspath(file) if base is None else file,  # noqa: PTH100
             max(int(loc["@line"]), 1),
             loc.get("@column"),
-            base="BASE_DIR" if self.opts.base else None,
+            base=base,
             msg=loc.get("@info"),
         )
 
@@ -168,4 +177,8 @@ class Cppcheck(AnalysisTool):
                 ]
             )
         )
+        # Cppcheck relativizes its paths itself (--relative-paths), so
+        # normalize_locations does not run (rebase_locations = False) and
+        # BASE_DIR must be declared separately.
+        transforms.append(declare_uri_base_ids())
         return transforms
