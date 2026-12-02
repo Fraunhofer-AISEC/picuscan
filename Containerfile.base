@@ -51,9 +51,6 @@ RUN git clone --depth 1 https://github.com/Fraunhofer-AISEC/cpg.git /cpg \
     && ./gradlew --no-daemon installDist \
         -x pnpmInstall \
         -x pnpmBuild \
-        -x :codyze-console:processResources \
-        -x :codyze-console:processIntegrationTestResources \
-        -x :codyze-console:processTestResources \
     && ./gradlew --stop \
     && rm -rf /root/.kotlin /tmp/hsperfdata_root
 
