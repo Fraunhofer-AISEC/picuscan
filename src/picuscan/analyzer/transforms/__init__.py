@@ -16,7 +16,8 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import groupby
-from os.path import normpath
+from os import fspath
+from os.path import abspath, normpath
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -35,6 +36,7 @@ from picuscan.sarif.models import (
     Run,
 )
 from picuscan.sarif.visitor import Visitor
+from picuscan.typing import StrPath
 
 from ._mark_open import mark_open
 from ._rank import centuple_rank
@@ -44,6 +46,7 @@ from ._split_informational import split_informational
 __all__ = (
     "Transform",
     "centuple_rank",
+    "declare_uri_base_ids",
     "down_rate_failed_sources",
     "filter_excludes",
     "fingerprint",
@@ -63,38 +66,92 @@ Transform = Callable[[Log, Options], Log]
 CWE_44 = "https://raw.githubusercontent.com/sarif-standard/taxonomies/main/CWE_v4.4.sarif"
 
 
+def _lexical_path(path: StrPath) -> Path:
+    """Anchor `path` at the current working directory.
+
+    This deliberately uses `abspath` instead of `Path.resolve`: symlink
+    resolution would rewrite URIs to path spellings that may not match
+    the ones recorded by the analysis tools."""
+    return Path(abspath(path))  # noqa: PTH100
+
+
+class declare_uri_base_ids(Visitor[Options]):
+    """Declare the `BASE_DIR` base in `run.originalUriBaseIds`.
+
+    Every location with `uriBaseId="BASE_DIR"` — i.e. every base-relative
+    location written by picuscan — must reference a base declared in its
+    run, otherwise the reference dangles and consumers cannot resolve
+    the URI.
+
+    Tools that relativize their paths themselves (e.g. Cppcheck, via
+    `--relative-paths`) and therefore do not use `normalize_locations`
+    should use this transform instead. Base IDs declared by the tool
+    itself are preserved. The declared URI is anchored at the current
+    working directory and does not resolve symbolic links."""
+
+    def visit_Run(self, node: Run, opts: Options) -> Run:
+        if not opts.base:
+            return node
+        declared = ArtifactLocation(uri=fspath(_lexical_path(opts.base)))
+        if node.originalUriBaseIds.get("BASE_DIR") == declared:
+            return node
+        base_ids = dict(node.originalUriBaseIds)
+        base_ids["BASE_DIR"] = declared
+        return attr.evolve(node, originalUriBaseIds=base_ids)
+
+
 @dataclass
 class normalize_locations(Visitor[Options]):
+    """Relativize artifact locations onto `-b/--base`.
+
+    Analysis tools emit source paths either as absolute paths or as bare
+    relative paths. Since the tools are spawned without an explicit
+    working directory, bare relative URIs are relative to the working
+    directory of the picuscan process, so they can be resolved lexically.
+    Afterwards, locations under the base directory are emitted relative
+    to it with `uriBaseId="BASE_DIR"`, locations outside the base are
+    emitted as plain absolute paths without a `uriBaseId` (SARIF 2.1.0,
+    §3.4.4), and `BASE_DIR` is declared in the run's
+    `originalUriBaseIds`.
+
+    Locations that reference a `uriBaseId` declared by the tool itself
+    are left untouched: picuscan does not resolve foreign base IDs yet."""
+
     def visit_ArtifactLocation(self, node: ArtifactLocation, opts: Options) -> ArtifactLocation:
         if not node.uri:
             return node
-        uri = urlparse(node.uri)
-        if uri.scheme and uri.scheme != "file":
+        parsed = urlparse(node.uri)
+        if parsed.scheme and parsed.scheme != "file":
             return node
-        path = Path(uri.path)
-        if opts.base:
-            base_dir = opts.base.absolute()
-            if path.is_absolute() and base_dir in path.parents:
-                uri_ = normpath(path.relative_to(base_dir))
-                return ArtifactLocation(uri=uri_, uriBaseId="BASE_DIR")
+        if parsed.netloc and parsed.netloc != "localhost":
             return node
+        path = Path(parsed.path)
+        absolute = path.is_absolute()
+        if absolute:
+            path = Path(normpath(parsed.path))
+        elif node.uriBaseId:
+            # Relative to a base declared by the tool itself.
+            if opts.base:
+                return node
+            raise NotImplementedError("We don't resolve artifact locations by base ID yet.")
         else:
-            if not path.is_absolute():
-                if node.uriBaseId:
-                    raise NotImplementedError("We don't resolve artifact locations by base ID yet.")
-                uri_ = normpath(path.absolute())
-                return ArtifactLocation(uri=uri_)
+            path = _lexical_path(parsed.path)
+        if opts.base:
+            base_dir = _lexical_path(opts.base)
+            if base_dir not in path.parents:
+                # Outside the base directory: keep the absolute path, but
+                # never with a dangling uriBaseId (SARIF 2.1.0, §3.4.4).
+                if node.uriBaseId is None and node.uri == fspath(path):
+                    return node
+                return attr.evolve(node, uri=fspath(path), uriBaseId=None)
+            return attr.evolve(node, uri=fspath(path.relative_to(base_dir)), uriBaseId="BASE_DIR")
+        if absolute:
             return node
+        return attr.evolve(node, uri=fspath(path))
 
     def visit_Run(self, node: Run, opts: Options) -> Run:
         run = self.generic_visit(node, opts)
-        if run is node:
-            return node
-        if not opts.base:
-            return run
-        base_dir = opts.base.absolute()
-        base_ids = {"BASE_DIR": ArtifactLocation(uri=normpath(base_dir))}
-        return attr.evolve(run, originalUriBaseIds=base_ids)
+        return declare_uri_base_ids()(run, opts)
 
 
 @dataclass
