@@ -106,7 +106,6 @@ class GCC(Tool):
             except CalledProcessError:
                 logger.debug(f"Exit code != 0 when analyzing tr: {tr.file}")
                 self.failed_sources.add(str(tr.file))
-                # TODO: Invocation executionSuccessful will be true at the moment
 
             out = result.stderr.strip().decode()
             try:

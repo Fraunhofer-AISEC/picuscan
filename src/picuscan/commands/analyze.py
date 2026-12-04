@@ -94,22 +94,39 @@ async def analyze(opts: Options) -> None:
 
     logs: list[Log] = []
     failed = 0
+    failed_names: set[str] = set()
     for task in completed:
         try:
             logs.append(await task)
         except Exception as e:
             logger.error(f"Error when executing task: {task.get_name()}: {e}")
             failed += 1
+            failed_names.add(task.get_name())
 
     # reset cursor in case tqdm clean up was incomplete
     sys.stdout.write("\r")
     sys.stdout.flush()
-    logger.info(f"Done: Executed {len(tool_instances)} tool(s) ({len(logs)} succeeded, {failed} failed)")
+
+    # Report per-tool partial failures (translation units that could not
+    # be analyzed) before the summary so the summary can account for
+    # them instead of claiming success and then contradicting itself.
+    partial = 0
     for tool_instance in tool_instances:
         if failed_sources := tool_instance.failed_sources:
             logger.warning(
                 f"{tool_instance.name} failed to analyze {len(failed_sources)} translation unit(s): {', '.join(sorted(failed_sources))}"
             )
+            # A tool that already raised is counted as "failed", not
+            # "partial", even if it recorded some failed_sources first.
+            if tool_instance.name not in failed_names:
+                partial += 1
+
+    succeeded = len(logs) - partial
+    summary = f"Done: Executed {len(tool_instances)} tool(s) ({succeeded} succeeded"
+    if partial:
+        summary += f", {partial} with partial failures"
+    summary += f", {failed} failed)"
+    logger.info(summary)
 
     logger.info("Combining tool results...")
     combined = _combine(opts, logs)

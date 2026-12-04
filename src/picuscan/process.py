@@ -160,8 +160,7 @@ class CompletedProcess(_CompletedProcessBase):
     def get_sarif_invocation(self) -> list[Invocation]:
         return [
             Invocation(
-                # execute will raise if exit code != 0
-                executionSuccessful=True,
+                executionSuccessful=self.returncode == 0,
                 arguments=list(map(str, self.args)),
                 exitCode=self.returncode,
                 startTimeUtc=self.t_start,
